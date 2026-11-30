@@ -110,6 +110,7 @@ export function buildDailyQueue(wordsList, state) {
   for (const idStr in state.progress) {
     const wordId = Number(idStr);
     const progress = state.progress[idStr];
+    if (!Array.isArray(progress)) continue;
     const box = progress[0];
     const nextReview = progress[1];
 
@@ -192,11 +193,12 @@ export function buildPracticeQueue(wordsList, state, count = 15) {
 
   if (learnedIds.length > 0) {
     for (const id of learnedIds) {
-      if (wordsMap.has(id)) {
+      const progress = state.progress[id];
+      if (wordsMap.has(id) && Array.isArray(progress)) {
         pool.push({
           word: wordsMap.get(id),
           isNew: false,
-          currentBox: state.progress[id][0]
+          currentBox: progress[0]
         });
       }
     }

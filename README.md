@@ -38,11 +38,13 @@ Most language apps either lock frequency lists behind subscriptions, bloat the i
 - **🔊 Native Offline German Audio (`de-DE`):**
   - Uses the browser's built-in Web Speech API (`window.speechSynthesis`) for instant German pronunciation of words and example sentences—no external MP3 files required.
 - **⚡ High-Performance 5,000-Word Browser:**
-  - Instant `150ms` debounced search across German words, English definitions, and example sentences.
+  - Instant `150ms` debounced search across German words (with articles like `das Haus`, umlaut normalization `ae/oe/ue/ss`, and plural forms) and English definitions.
+  - Tap any word row to expand its bilingual example sentence, sentence audio playback, and SRS review stats.
   - Filter by SRS Status (`All`, `Due`, `Learning`, `Mastered`, `Unseen`), Grammatical Gender (`der`, `die`, `das`, `Non-Nouns`), and Frequency Band (`1–500`, `501–1000`, etc.).
   - Uses chunked rendering (`50 items` per batch via `IntersectionObserver`) to maintain 60fps scrolling on mobile and desktop.
 - **📱 Installable Offline PWA:**
-  - Includes a `manifest.json` and Service Worker (`sw.js`) that cache the app shell and all 5,000 words (`./data/words.json`) for 100% offline use on Android, iOS, and desktop.
+  - Includes `manifest.json` with PNG/SVG & maskable icons and a Service Worker (`sw.js`) using network-first app shell caching with offline fallback plus cached `./data/words.json` for 100% offline use on Android, iOS, and desktop.
+  - Supports reduced-motion accessibility (`prefers-reduced-motion`) and mobile safe-area layouts.
 - **💾 One-Click JSON Backup & Restore:**
   - Export your entire study history to a timestamped `german5k-backup-YYYY-MM-DD.json` file and import it on any other device.
 
@@ -101,6 +103,12 @@ german5k/
 ├── index.html              # Single-page app shell & semantic views
 ├── manifest.json           # PWA Web App Manifest for mobile installation
 ├── sw.js                   # Offline-first Service Worker cache
+├── icons/
+│   ├── icon-192.png        # 192×192 PWA app icon
+│   ├── icon-512.png        # 512×512 PWA app icon
+│   ├── icon-maskable-512.png # Adaptive maskable Android icon
+│   ├── icon-192.svg        # Vector 192×192 icon
+│   └── icon-512.svg        # Vector 512×512 icon
 ├── css/
 │   └── styles.css          # Design tokens, Dark/Light themes, 3D card animations
 ├── js/
@@ -156,7 +164,7 @@ node convert-words.js raw_words.tsv
 | :--- | :--- |
 | `Space` / `Enter` | Flip current flashcard |
 | `1` | Grade **Again** (Reset to Box 1 & re-queue in session) |
-| `2` | Grade **Hard** (Box 2 / 1 day) |
+| `2` | Grade **Hard** (Keep current box / 1 day) |
 | `3` | Grade **Good** (Advance +1 box) |
 | `4` | Grade **Easy** (Advance +2 boxes) |
 | `R` | Replay German audio pronunciation |

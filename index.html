@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0">
-  <meta name="theme-color" content="#0B0F19">
+  <meta name="theme-color" content="#0B0F19" id="meta-theme-color">
   <meta name="description" content="German5K — Master the 5,000 most frequent German words with spaced repetition, gender color-coding, and offline PWA capability.">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -13,8 +13,9 @@
 
   <!-- PWA Manifest & App Icons -->
   <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
   <link rel="icon" type="image/svg+xml" href="./icons/icon-192.svg">
-  <link rel="apple-touch-icon" href="./icons/icon-192.svg">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
 
   <!-- Core Stylesheet -->
   <link rel="stylesheet" href="./css/styles.css">
@@ -127,7 +128,7 @@
           <div class="mastery-card">
             <div class="activity-header">
               <h2 class="card-heading">
-                <svg viewBox="0 0 24 24"><path d="M12 2L1 21h22L12 2zm0 3.99L19.53 19H4.47L12 5.99zM11 16h2v2h-2zm0-6h2v4h-2z"/></svg>
+                <svg viewBox="0 0 24 24"><path d="M5 9.2h3V19H5zM10.6 5h2.8v14h-2.8zm5.6 8H19v6h-2.8z"/></svg>
                 <span>5,000-Word Mastery Pipeline</span>
               </h2>
             </div>
@@ -203,7 +204,7 @@
             </button>
             <div class="session-progress-wrapper">
               <div class="session-progress-text">
-                <span id="study-progress-text">Card 1 of 20</span>
+                <span id="study-progress-text">Loading...</span>
               </div>
               <div class="progress-bar-bg">
                 <div class="progress-bar-fill" id="study-session-progress" style="width: 0%;"></div>
@@ -213,7 +214,7 @@
           </div>
 
           <!-- 3D Flashcard Scene -->
-          <div class="flashcard-scene" id="flashcard-scene">
+          <div class="flashcard-scene" id="flashcard-scene" tabindex="0" role="button" aria-label="Flashcard — tap or press Space to reveal answer">
             <div class="flashcard-inner" id="flashcard-inner" data-gender="other">
               <!-- Front Face -->
               <div class="flashcard-face flashcard-front" id="card-front">
@@ -273,8 +274,8 @@
           <div class="browser-header-row">
             <div class="search-bar-wrapper">
               <svg class="search-icon" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
-              <input type="text" id="browser-search-input" class="search-input" placeholder="Search German (Haus, ä/oe/ue/ss) or English..." autocomplete="off">
-              <button class="clear-search-btn" id="btn-clear-search" title="Clear search">×</button>
+              <input type="text" id="browser-search-input" class="search-input" placeholder="Search German (ä/oe/ue/ss) or English..." autocomplete="off">
+              <button class="clear-search-btn hidden" id="btn-clear-search" title="Clear search" aria-label="Clear search">×</button>
             </div>
             <div class="filters-bar">
               <select id="filter-srs" class="filter-select" aria-label="Filter by SRS Status">

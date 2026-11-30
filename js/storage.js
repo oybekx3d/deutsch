@@ -33,8 +33,8 @@ export function getLocalDateString(date = new Date()) {
   return `${y}-${m}-${d}`;
 }
 
-export function getTodayDayEpoch() {
-  return Math.floor(Date.now() / 86400000);
+export function getTodayDayEpoch(date = new Date()) {
+  return Math.floor(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000);
 }
 
 export function getDefaultState() {
@@ -105,33 +105,48 @@ export function saveState(state = activeState) {
   }
 }
 
-export function initStorage() {
-  const state = loadState();
+function syncDayRollover(state) {
+  if (!state || !state.streak) return false;
   const today = getLocalDateString();
+  const yesterdayDate = new Date();
+  yesterdayDate.setDate(yesterdayDate.getDate() - 1);
+  const yesterday = getLocalDateString(yesterdayDate);
+  let changed = false;
 
   if (state.streak.todayDate !== today) {
-    // Check if streak was maintained yesterday
-    const yesterdayDate = new Date();
-    yesterdayDate.setDate(yesterdayDate.getDate() - 1);
-    const yesterday = getLocalDateString(yesterdayDate);
-
     if (state.streak.lastGoalMetDate !== today && state.streak.lastGoalMetDate !== yesterday) {
-      // Streak broken
       state.streak.current = 0;
     }
-
     state.streak.todayStudiedCount = 0;
     state.streak.todayNewCount = 0;
     state.streak.todayDate = today;
-    saveState(state);
+    changed = true;
+  } else if (
+    state.streak.current > 0 &&
+    state.streak.lastGoalMetDate !== today &&
+    state.streak.lastGoalMetDate !== yesterday
+  ) {
+    state.streak.current = 0;
+    changed = true;
   }
 
+  return changed;
+}
+
+export function initStorage() {
+  const state = loadState();
+  if (syncDayRollover(state)) {
+    saveState(state);
+  }
   return state;
 }
 
 export function getState() {
   if (!activeState) {
     return initStorage();
+  }
+  if (syncDayRollover(activeState)) {
+    saveState(activeState);
   }
   return activeState;
 }
@@ -207,36 +222,65 @@ export function exportBackup() {
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
   return filename;
 }
 
 export function importBackup(jsonString) {
   try {
     const data = JSON.parse(jsonString);
-    if (!data || typeof data !== 'object') {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
       throw new Error('Invalid JSON format: Root must be an object.');
     }
     if (!data.version || typeof data.version !== 'number') {
       throw new Error('Invalid backup: Missing version number.');
     }
-    if (!data.settings || typeof data.settings !== 'object') {
+    if (!data.settings || typeof data.settings !== 'object' || Array.isArray(data.settings)) {
       throw new Error('Invalid backup: Missing settings.');
     }
-    if (!data.streak || typeof data.streak !== 'object') {
+    if (!data.streak || typeof data.streak !== 'object' || Array.isArray(data.streak)) {
       throw new Error('Invalid backup: Missing streak data.');
     }
-    if (!data.progress || typeof data.progress !== 'object') {
+    if (!data.progress || typeof data.progress !== 'object' || Array.isArray(data.progress)) {
       throw new Error('Invalid backup: Missing progress data.');
     }
 
-    // Merge safely with defaults
+    // Merge and sanitize settings & progress safely with defaults
     const defaults = getDefaultState();
+    const rawSettings = { ...defaults.settings, ...data.settings };
+    const validDirections = new Set(['de-en', 'en-de', 'mixed']);
+    const validThemes = new Set(['dark', 'light']);
+    const sanitizedSettings = {
+      dailyNewLimit: Math.min(100, Math.max(5, Number(rawSettings.dailyNewLimit) || defaults.settings.dailyNewLimit)),
+      dailyStreakGoal: Math.min(100, Math.max(5, Number(rawSettings.dailyStreakGoal) || defaults.settings.dailyStreakGoal)),
+      direction: validDirections.has(rawSettings.direction) ? rawSettings.direction : defaults.settings.direction,
+      autoAudio: Boolean(rawSettings.autoAudio),
+      theme: validThemes.has(rawSettings.theme) ? rawSettings.theme : defaults.settings.theme
+    };
+
+    const sanitizedProgress = {};
+    for (const [key, val] of Object.entries(data.progress)) {
+      if (Array.isArray(val) && val.length >= 2) {
+        sanitizedProgress[key] = [
+          Math.min(5, Math.max(1, Number(val[0]) || 1)),
+          Number(val[1]) || 0,
+          Math.max(0, Number(val[2]) || 0),
+          Math.max(0, Number(val[3]) || 0)
+        ];
+      }
+    }
+
     const validatedState = {
       version: data.version,
-      settings: { ...defaults.settings, ...data.settings },
-      streak: { ...defaults.streak, ...data.streak },
-      progress: data.progress
+      settings: sanitizedSettings,
+      streak: {
+        ...defaults.streak,
+        ...data.streak,
+        history: data.streak.history && typeof data.streak.history === 'object' && !Array.isArray(data.streak.history)
+          ? data.streak.history
+          : {}
+      },
+      progress: sanitizedProgress
     };
 
     saveState(validatedState);
@@ -273,6 +317,7 @@ export function getMasteryStats(totalWordsCount = 5000) {
 
   for (const key in state.progress) {
     const item = state.progress[key];
+    if (!Array.isArray(item)) continue;
     const box = item[0];
     const nextReview = item[1];
 

@@ -5,7 +5,6 @@
 import {
   initStorage,
   getState,
-  saveState,
   updateSettings,
   recordCardReview,
   exportBackup,
@@ -33,14 +32,15 @@ import {
 
 // --- State Variables ---
 let wordsList = [];
-let wordsMap = new Map();
 let currentRoute = '#dashboard';
 
 // Study Session State
-let sessionMode = 'daily'; // 'daily' | 'practice' | 'bonus'
 let sessionQueue = [];
 let currentCardIndex = 0;
 let isCardFlipped = false;
+let isTransitioningCard = false;
+let newWordIdsLearned = new Set();
+let audioWarningShown = false;
 let sessionStats = {
   totalInitial: 0,
   reviewsDone: 0,
@@ -58,6 +58,21 @@ let searchDebounceTimer = null;
 // --- DOM Element References ---
 const elements = {};
 
+function escapeHtml(str = '') {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function prefersReducedMotion() {
+  return typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
 function cacheDOMElements() {
   // Views
   elements.views = {
@@ -67,9 +82,10 @@ function cacheDOMElements() {
     settings: document.getElementById('view-settings')
   };
 
-  // Nav links
+  // Nav links & meta
   elements.navLinks = document.querySelectorAll('.nav-link, .bottom-nav-item');
   elements.themeToggle = document.getElementById('btn-theme-toggle');
+  elements.metaThemeColor = document.getElementById('meta-theme-color');
   elements.headerStreakCount = document.getElementById('header-streak-count');
   elements.headerStreakPill = document.getElementById('header-streak-pill');
 
@@ -167,7 +183,7 @@ export function showToast(message, type = 'info', duration = 3000) {
     iconSvg = '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/></svg>';
   }
 
-  toast.innerHTML = `${iconSvg}<span>${message}</span>`;
+  toast.innerHTML = `${iconSvg}<span>${escapeHtml(message)}</span>`;
   elements.toastContainer.appendChild(toast);
 
   setTimeout(() => {
@@ -182,12 +198,52 @@ export function showToast(message, type = 'info', duration = 3000) {
   }, duration);
 }
 
+// --- Speech Helper ---
+function triggerAudio(speakFn, arg, buttonEl) {
+  if (!isAudioSupported()) {
+    if (!audioWarningShown) {
+      audioWarningShown = true;
+      showToast('German voice synthesis is not available in this WebView.', 'info', 3500);
+    }
+    return;
+  }
+
+  document.querySelectorAll('.is-speaking').forEach((el) => el.classList.remove('is-speaking'));
+  speakFn(
+    arg,
+    () => {
+      if (buttonEl) buttonEl.classList.add('is-speaking');
+    },
+    () => {
+      if (buttonEl) buttonEl.classList.remove('is-speaking');
+    }
+  );
+}
+
 // --- Theme Management ---
 function applyTheme(theme) {
-  document.documentElement.setAttribute('data-theme', theme);
-  const isDark = theme === 'dark';
+  const safeTheme = theme === 'light' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', safeTheme);
+  const isDark = safeTheme === 'dark';
+
+  if (elements.metaThemeColor) {
+    elements.metaThemeColor.setAttribute('content', isDark ? '#0B0F19' : '#F8FAFC');
+  }
   if (elements.toggleTheme) {
-    elements.toggleTheme.checked = !isDark; // checked = light mode toggle
+    elements.toggleTheme.checked = !isDark;
+  }
+  if (elements.themeToggle) {
+    elements.themeToggle.setAttribute(
+      'title',
+      isDark ? 'Switch to Light theme' : 'Switch to Dark theme'
+    );
+    elements.themeToggle.setAttribute(
+      'aria-label',
+      isDark ? 'Switch to Light theme' : 'Switch to Dark theme'
+    );
+    elements.themeToggle.innerHTML = isDark
+      ? '<svg viewBox="0 0 24 24"><path d="M12 7c-2.76 0-5 2.24-5 5s2.24 5 5 5 5-2.24 5-5-2.24-5-5-5zM2 13h2c.55 0 1-.45 1-1s-.45-1-1-1H2c-.55 0-1 .45-1 1s.45 1 1 1zm18 0h2c.55 0 1-.45 1-1s-.45-1-1-1h-2c-.55 0-1 .45-1 1s.45 1 1 1zM11 2v2c0 .55.45 1 1 1s1-.45 1-1V2c0-.55-.45-1-1-1s-1 .45-1 1zm0 18v2c0 .55.45 1 1 1s1-.45 1-1v-2c0-.55-.45-1-1-1s-1 .45-1 1zM5.99 4.58a.996.996 0 0 0-1.41 0 .996.996 0 0 0 0 1.41l1.06 1.06c.39.39 1.03.39 1.41 0s.39-1.03 0-1.41L5.99 4.58zm12.37 12.37a.996.996 0 0 0-1.41 0 .996.996 0 0 0 0 1.41l1.06 1.06c.39.39 1.03.39 1.41 0a.996.996 0 0 0 0-1.41l-1.06-1.06zm1.06-10.96a.996.996 0 0 0 0-1.41.996.996 0 0 0-1.41 0l-1.06 1.06c-.39.39-.39 1.03 0 1.41s1.03.39 1.41 0l1.06-1.06zM7.05 18.36a.996.996 0 0 0 0-1.41.996.996 0 0 0-1.41 0l-1.06 1.06c-.39.39-.39 1.03 0 1.41s1.03.39 1.41 0l1.06-1.06z"/></svg>'
+      : '<svg viewBox="0 0 24 24"><path d="M12 3c-4.97 0-9 4.03-9 9s4.03 9 9 9 9-4.03 9-9c0-.46-.04-.92-.1-1.36-.98 1.37-2.58 2.26-4.4 2.26-2.98 0-5.4-2.42-5.4-5.4 0-1.81.89-3.42 2.26-4.4-.44-.06-.9-.1-1.36-.1z"/></svg>';
   }
 }
 
@@ -203,40 +259,48 @@ function toggleTheme() {
 // --- Router ---
 function navigateTo(route) {
   if (!route.startsWith('#')) route = '#' + route;
-  window.location.hash = route;
+  if (window.location.hash !== route) {
+    window.location.hash = route;
+  } else {
+    handleRoute();
+  }
 }
 
 function handleRoute() {
-  const hash = window.location.hash || '#dashboard';
-  currentRoute = hash;
+  const validRoutes = new Set(['#dashboard', '#study', '#browser', '#settings']);
+  const rawHash = window.location.hash || '#dashboard';
+  const targetRoute = validRoutes.has(rawHash) ? rawHash : '#dashboard';
+
+  if (currentRoute === '#study' && targetRoute !== '#study') {
+    cancelAudio();
+  }
+  currentRoute = targetRoute;
 
   // Update nav links active status
   elements.navLinks.forEach((link) => {
     const target = link.getAttribute('href');
-    if (target === currentRoute) {
-      link.classList.add('active');
-    } else {
-      link.classList.remove('active');
-    }
+    link.classList.toggle('active', target === currentRoute);
   });
 
   // Toggle view visibility
   for (const viewKey in elements.views) {
     const viewEl = elements.views[viewKey];
     if (viewEl) {
-      if (`#${viewKey}` === currentRoute || `#view-${viewKey}` === currentRoute) {
-        viewEl.classList.add('active');
-      } else {
-        viewEl.classList.remove('active');
-      }
+      viewEl.classList.toggle('active', `#${viewKey}` === currentRoute);
     }
   }
 
   // View specific setups
   if (currentRoute === '#dashboard') {
     renderDashboard();
+  } else if (currentRoute === '#study') {
+    if (wordsList.length > 0 && (sessionQueue.length === 0 || currentCardIndex >= sessionQueue.length)) {
+      startStudySession('daily', true);
+    } else if (sessionQueue.length > 0 && !isCardFlipped) {
+      renderCurrentCard();
+    }
   } else if (currentRoute === '#browser') {
-    renderBrowserList(true);
+    filterWords();
   } else if (currentRoute === '#settings') {
     renderSettings();
   }
@@ -245,8 +309,7 @@ function handleRoute() {
 // --- Dashboard View Renderer ---
 function renderDashboard() {
   const state = getState();
-  const today = getTodayDayEpoch();
-  const stats = getMasteryStats(wordsList.length);
+  const stats = getMasteryStats(wordsList.length || 5000);
 
   // Streak counters
   const currentStreak = state.streak.current || 0;
@@ -277,7 +340,7 @@ function renderDashboard() {
   if (elements.dashStreakBanner) {
     if (goalMet) {
       elements.dashStreakBanner.className = 'streak-status-banner completed';
-      elements.dashStreakBanner.innerHTML = '★ Daily goal complete! Streak extended for today.';
+      elements.dashStreakBanner.textContent = '★ Daily goal complete! Streak extended for today.';
     } else {
       const remaining = goal - studiedToday;
       elements.dashStreakBanner.className = 'streak-status-banner';
@@ -294,6 +357,8 @@ function renderDashboard() {
     days.forEach((day) => {
       const col = document.createElement('div');
       col.className = 'activity-day-col';
+      col.tabIndex = 0;
+      col.title = `${day.dateStr}: ${day.count} cards`;
       if (day.isToday) col.classList.add('is-today');
       if (day.count > 0) col.classList.add('has-activity');
       if (day.goalMet) col.classList.add('goal-met');
@@ -301,18 +366,19 @@ function renderDashboard() {
       const heightPercent = Math.max(10, Math.min(100, (day.count / maxVal) * 100));
 
       col.innerHTML = `
-        <div class="activity-tooltip">${day.dateStr}: ${day.count} cards</div>
+        <div class="activity-tooltip">${escapeHtml(day.dateStr)}: ${day.count} cards</div>
         <div class="activity-bar" style="height: ${heightPercent}%;"></div>
-        <div class="activity-day-label">${day.dayLabel}</div>
+        <div class="activity-day-label">${escapeHtml(day.dayLabel)}</div>
       `;
       elements.dashActivityStrip.appendChild(col);
     });
   }
 
   // Mastery Bar Proportions
-  const masteredPct = ((stats.masteredCount / stats.totalWordsCount) * 100).toFixed(1);
-  const learningPct = ((stats.learningCount / stats.totalWordsCount) * 100).toFixed(1);
-  const unseenPct = (100 - parseFloat(masteredPct) - parseFloat(learningPct)).toFixed(1);
+  const totalWords = Math.max(1, stats.totalWordsCount);
+  const masteredPct = ((stats.masteredCount / totalWords) * 100).toFixed(1);
+  const learningPct = ((stats.learningCount / totalWords) * 100).toFixed(1);
+  const unseenPct = Math.max(0, 100 - parseFloat(masteredPct) - parseFloat(learningPct)).toFixed(1);
 
   if (elements.dashMasteryBar) {
     elements.dashMasteryBar.innerHTML = `
@@ -342,27 +408,35 @@ function renderDashboard() {
 }
 
 // --- Study Session Engine ---
-function startStudySession(mode = 'daily') {
-  sessionMode = mode;
-  const state = getState();
+function startStudySession(mode = 'daily', skipNavigate = false) {
+  if (wordsList.length === 0) {
+    showToast('Vocabulary data failed to load. Please refresh.', 'error');
+    if (currentRoute !== '#dashboard') navigateTo('#dashboard');
+    return;
+  }
 
-  if (mode === 'daily') {
+  const state = getState();
+  let activeMode = mode;
+
+  if (activeMode === 'daily') {
     const queueData = buildDailyQueue(wordsList, state);
     sessionQueue = queueData.queue;
-  } else if (mode === 'practice') {
+  } else if (activeMode === 'practice') {
     sessionQueue = buildPracticeQueue(wordsList, state, 15);
-  } else if (mode === 'bonus') {
+  } else if (activeMode === 'bonus') {
     sessionQueue = buildBonusQueue(wordsList, state, 10);
   }
 
   if (sessionQueue.length === 0) {
     showToast('No cards due! Starting Quick Practice session instead.', 'info', 2500);
-    sessionMode = 'practice';
+    activeMode = 'practice';
     sessionQueue = buildPracticeQueue(wordsList, state, 15);
   }
 
   currentCardIndex = 0;
   isCardFlipped = false;
+  isTransitioningCard = false;
+  newWordIdsLearned = new Set();
   sessionStats = {
     totalInitial: sessionQueue.length,
     reviewsDone: 0,
@@ -370,7 +444,16 @@ function startStudySession(mode = 'daily') {
     newLearnedCount: 0
   };
 
-  navigateTo('#study');
+  if (elements.flashcardScene) {
+    elements.flashcardScene.classList.remove('card-exit-left', 'card-enter-right');
+  }
+  if (elements.modalComplete) {
+    elements.modalComplete.classList.remove('active');
+  }
+
+  if (!skipNavigate && window.location.hash !== '#study') {
+    navigateTo('#study');
+  }
   renderCurrentCard();
 }
 
@@ -386,11 +469,21 @@ function renderCurrentCard() {
   const direction = state.settings.direction || 'de-en';
 
   isCardFlipped = false;
+  isTransitioningCard = false;
+
+  // Reset flip state instantly without spinning backward from 180deg -> 0deg
+  elements.flashcardInner.classList.add('no-transition');
   elements.flashcardInner.classList.remove('is-flipped');
+  void elements.flashcardInner.offsetWidth;
+  elements.flashcardInner.classList.remove('no-transition');
+
   elements.gradingContainer.classList.remove('visible');
+  if (elements.flashcardScene) {
+    elements.flashcardScene.setAttribute('aria-label', 'Flashcard front — tap or press Space to reveal answer');
+  }
 
   // Update Session Top Header
-  const progressRatio = Math.min(100, Math.round((sessionStats.reviewsDone / Math.max(1, sessionStats.totalInitial)) * 100));
+  const progressRatio = Math.min(100, Math.round((currentCardIndex / Math.max(1, sessionQueue.length)) * 100));
   if (elements.studySessionProgress) {
     elements.studySessionProgress.style.width = `${progressRatio}%`;
   }
@@ -414,24 +507,33 @@ function renderCurrentCard() {
   }
 
   // Gender styling
-  const gender = word.article || (word.pos === 'noun' ? 'other' : 'other');
+  const validGenders = new Set(['der', 'die', 'das']);
+  const gender = validGenders.has(word.article) ? word.article : 'other';
   elements.flashcardInner.setAttribute('data-gender', gender);
 
   const posClass = `pos-badge gender-${gender}`;
-  const articleHtml = word.article ? `<span class="article-badge ${word.article}">${word.article}</span>` : '';
-  const pluralHtml = word.plural ? `<span class="card-plural">pl. ${word.plural}</span>` : '';
+  const safeDe = escapeHtml(word.de);
+  const safeEn = escapeHtml(word.en);
+  const safePos = escapeHtml(word.pos);
+  const safeArticle = escapeHtml(word.article);
+  const safePlural = escapeHtml(word.plural);
+  const safeExDe = escapeHtml(word.exDe);
+  const safeExEn = escapeHtml(word.exEn);
+
+  const articleHtml = word.article ? `<span class="article-badge ${safeArticle}">${safeArticle}</span>` : '';
+  const pluralHtml = word.plural ? `<span class="card-plural">pl. ${safePlural}</span>` : '';
 
   // Render Front Face
   if (isGermanFront) {
     elements.cardFront.innerHTML = `
       <div class="card-top-bar">
         <span class="rank-badge">#${word.id} / 5000</span>
-        <span class="${posClass}">${word.pos}</span>
+        <span class="${posClass}">${safePos}</span>
       </div>
       <div class="card-center-block">
         ${articleHtml}
-        <h2 class="card-headword">${word.de}</h2>
-        <button class="audio-btn-circle" id="btn-front-audio" title="Listen to German pronunciation (Shortcut: R)">
+        <h2 class="card-headword">${safeDe}</h2>
+        <button type="button" class="audio-btn-circle" id="btn-front-audio" title="Listen to German pronunciation (Shortcut: R)" aria-label="Pronounce ${safeDe}">
           <svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>
         </button>
       </div>
@@ -445,11 +547,11 @@ function renderCurrentCard() {
     elements.cardFront.innerHTML = `
       <div class="card-top-bar">
         <span class="rank-badge">#${word.id} / 5000</span>
-        <span class="${posClass}">${word.pos}</span>
+        <span class="${posClass}">${safePos}</span>
       </div>
       <div class="card-center-block">
         <span class="card-plural">Translate to German:</span>
-        <h2 class="card-headword">${word.en}</h2>
+        <h2 class="card-headword">${safeEn}</h2>
       </div>
       <div class="card-prompt-footer">
         <svg viewBox="0 0 24 24"><path d="M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46C19.54 15.03 20 13.57 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74C4.46 8.97 4 10.43 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z"/></svg>
@@ -462,28 +564,28 @@ function renderCurrentCard() {
   const exampleDeHtml = word.exDe ? `
     <div class="card-example-block">
       <div class="example-de-row">
-        <span class="example-de">${word.exDe}</span>
-        <button class="example-speaker-btn" id="btn-example-audio" title="Listen to example sentence">
+        <span class="example-de">${safeExDe}</span>
+        <button type="button" class="example-speaker-btn" id="btn-example-audio" title="Listen to example sentence" aria-label="Pronounce example sentence">
           <svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z"/></svg>
         </button>
       </div>
-      <span class="example-en">${word.exEn || ''}</span>
+      <span class="example-en">${safeExEn}</span>
     </div>
   ` : '';
 
   elements.cardBack.innerHTML = `
     <div class="card-top-bar">
       <span class="rank-badge">#${word.id} / 5000</span>
-      <span class="${posClass}">${word.pos}</span>
+      <span class="${posClass}">${safePos}</span>
     </div>
     <div class="card-center-block">
       <div class="word-row-head">
         ${articleHtml}
-        <h2 class="card-headword">${word.de}</h2>
+        <h2 class="card-headword">${safeDe}</h2>
       </div>
       ${pluralHtml}
-      <div class="card-english-sub">${word.en}</div>
-      <button class="audio-btn-circle" id="btn-back-audio" title="Repeat pronunciation (Shortcut: R)">
+      <div class="card-english-sub">${safeEn}</div>
+      <button type="button" class="audio-btn-circle" id="btn-back-audio" title="Repeat pronunciation (Shortcut: R)" aria-label="Repeat pronunciation of ${safeDe}">
         <svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>
       </button>
     </div>
@@ -511,7 +613,7 @@ function renderCurrentCard() {
   if (frontAudioBtn) {
     frontAudioBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      speakWord(word);
+      triggerAudio(speakWord, word, frontAudioBtn);
     });
   }
 
@@ -519,7 +621,7 @@ function renderCurrentCard() {
   if (backAudioBtn) {
     backAudioBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      speakWord(word);
+      triggerAudio(speakWord, word, backAudioBtn);
     });
   }
 
@@ -527,28 +629,39 @@ function renderCurrentCard() {
   if (exampleAudioBtn) {
     exampleAudioBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      speakSentence(word.exDe);
+      triggerAudio(speakSentence, word.exDe, exampleAudioBtn);
     });
   }
 }
 
 function flipCard() {
-  if (isCardFlipped) return;
+  if (isCardFlipped || isTransitioningCard) return;
+  if (sessionQueue.length === 0 || currentCardIndex >= sessionQueue.length) return;
+
   isCardFlipped = true;
   elements.flashcardInner.classList.add('is-flipped');
   elements.gradingContainer.classList.add('visible');
+  if (elements.flashcardScene) {
+    elements.flashcardScene.setAttribute('aria-label', 'Flashcard answer revealed — select recall quality below');
+  }
 
-  // Auto-audio on flip if enabled
+  // Auto-audio on flip if enabled (silent if TTS unavailable)
   const state = getState();
   if (state.settings.autoAudio) {
     const currentItem = sessionQueue[currentCardIndex];
-    if (currentItem) {
-      speakWord(currentItem.word);
+    if (currentItem && isAudioSupported()) {
+      const backAudioBtn = document.getElementById('btn-back-audio');
+      speakWord(
+        currentItem.word,
+        () => { if (backAudioBtn) backAudioBtn.classList.add('is-speaking'); },
+        () => { if (backAudioBtn) backAudioBtn.classList.remove('is-speaking'); }
+      );
     }
   }
 }
 
 function gradeCard(grade) {
+  if (isTransitioningCard) return;
   if (!isCardFlipped) {
     flipCard();
     return;
@@ -556,6 +669,9 @@ function gradeCard(grade) {
 
   const currentItem = sessionQueue[currentCardIndex];
   if (!currentItem) return;
+
+  isTransitioningCard = true;
+  cancelAudio();
 
   const { newBox, intervalDays, queueAction } = calculateNextReview(currentItem.currentBox, grade);
 
@@ -567,32 +683,45 @@ function gradeCard(grade) {
   if (grade >= 3) {
     sessionStats.goodOrEasyCount++;
   }
-  if (currentItem.isNew && grade >= 2) {
-    sessionStats.newLearnedCount++;
+  const introducedAsNew = currentItem.wasNew ?? currentItem.isNew;
+  if (introducedAsNew && grade >= 2) {
+    newWordIdsLearned.add(currentItem.word.id);
+    sessionStats.newLearnedCount = newWordIdsLearned.size;
   }
 
   // Handle Again (<10m) re-insertion
   if (queueAction === 'reinsert') {
-    // Reinsert 4 cards ahead
     const targetIdx = Math.min(sessionQueue.length, currentCardIndex + 4);
     sessionQueue.splice(targetIdx, 0, {
       ...currentItem,
       currentBox: 1,
-      isNew: false
+      isNew: false,
+      wasNew: introducedAsNew
     });
   }
 
-  // Animation: slide card out, then advance
-  elements.flashcardInner.classList.add('card-exit-left');
-  setTimeout(() => {
-    elements.flashcardInner.classList.remove('card-exit-left');
+  // Advance immediately when reduced motion is preferred, otherwise slide out outer scene
+  const reduced = prefersReducedMotion();
+  if (reduced) {
     currentCardIndex++;
     if (currentCardIndex < sessionQueue.length) {
-      elements.flashcardInner.classList.add('card-enter-right');
       renderCurrentCard();
+    } else {
+      finishSession();
+    }
+    return;
+  }
+
+  elements.flashcardScene.classList.add('card-exit-left');
+  setTimeout(() => {
+    elements.flashcardScene.classList.remove('card-exit-left');
+    currentCardIndex++;
+    if (currentCardIndex < sessionQueue.length) {
+      renderCurrentCard();
+      elements.flashcardScene.classList.add('card-enter-right');
       setTimeout(() => {
-        elements.flashcardInner.classList.remove('card-enter-right');
-      }, 250);
+        elements.flashcardScene.classList.remove('card-enter-right');
+      }, 240);
     } else {
       finishSession();
     }
@@ -600,6 +729,11 @@ function gradeCard(grade) {
 }
 
 function finishSession() {
+  isTransitioningCard = false;
+  if (elements.studySessionProgress) {
+    elements.studySessionProgress.style.width = '100%';
+  }
+
   const accuracy = sessionStats.reviewsDone > 0
     ? Math.round((sessionStats.goodOrEasyCount / sessionStats.reviewsDone) * 100)
     : 100;
@@ -619,7 +753,7 @@ function finishSession() {
 
 // --- 5,000-Word Browser Engine ---
 function normalizeGerman(text = '') {
-  return text
+  return String(text)
     .toLowerCase()
     .replace(/ä/g, 'ae')
     .replace(/ö/g, 'oe')
@@ -630,6 +764,12 @@ function normalizeGerman(text = '') {
     .trim();
 }
 
+function updateClearSearchVisibility() {
+  if (!elements.btnClearSearch || !elements.browserSearchInput) return;
+  const hasValue = elements.browserSearchInput.value.trim().length > 0;
+  elements.btnClearSearch.classList.toggle('hidden', !hasValue);
+}
+
 function filterWords() {
   const query = elements.browserSearchInput.value.trim();
   const normalizedQuery = normalizeGerman(query);
@@ -637,27 +777,32 @@ function filterWords() {
   const genderFilter = elements.filterGender.value;
   const bandFilter = elements.filterBand.value;
 
+  updateClearSearchVisibility();
+
   const state = getState();
   const today = getTodayDayEpoch();
 
   filteredWords = wordsList.filter((word) => {
-    // 1. Text Search
+    // 1. Text Search (matches article + German headword, plural, or English)
     if (query) {
-      const matchDe = normalizeGerman(word.de).includes(normalizedQuery);
+      const fullDe = word.article ? `${word.article} ${word.de}` : word.de;
+      const matchDe = normalizeGerman(fullDe).includes(normalizedQuery);
+      const matchPlural = word.plural ? normalizeGerman(word.plural).includes(normalizedQuery) : false;
       const matchEn = normalizeGerman(word.en).includes(normalizedQuery);
-      if (!matchDe && !matchEn) return false;
+      if (!matchDe && !matchPlural && !matchEn) return false;
     }
 
     // 2. SRS Status Filter
     const progress = state.progress[word.id];
+    const isValidProgress = Array.isArray(progress);
     if (srsFilter === 'due') {
-      if (!progress || progress[1] > today) return false;
+      if (!isValidProgress || progress[1] > today) return false;
     } else if (srsFilter === 'learning') {
-      if (!progress || progress[0] < 1 || progress[0] > 4) return false;
+      if (!isValidProgress || progress[0] < 1 || progress[0] > 4) return false;
     } else if (srsFilter === 'mastered') {
-      if (!progress || progress[0] !== 5) return false;
+      if (!isValidProgress || progress[0] !== 5) return false;
     } else if (srsFilter === 'unseen') {
-      if (progress) return false;
+      if (isValidProgress) return false;
     }
 
     // 3. Gender / POS Filter
@@ -680,10 +825,39 @@ function filterWords() {
   renderBrowserList(true);
 }
 
+function resetBrowserFilters() {
+  if (elements.browserSearchInput) elements.browserSearchInput.value = '';
+  if (elements.filterSrs) elements.filterSrs.value = 'all';
+  if (elements.filterGender) elements.filterGender.value = 'all';
+  if (elements.filterBand) elements.filterBand.value = 'all';
+  filterWords();
+}
+
 function renderBrowserList(reset = false) {
   if (reset) {
     browserRenderedCount = 0;
     elements.wordListContainer.innerHTML = '';
+  }
+
+  if (filteredWords.length === 0 && reset) {
+    elements.wordListContainer.innerHTML = `
+      <div class="browser-empty-state">
+        <p class="browser-empty-title">No matching words found</p>
+        <p class="browser-empty-sub">Try clearing your search query or adjusting the status, gender, or rank filters.</p>
+        <button type="button" class="btn-secondary" id="btn-reset-browser-filters">Reset Filters</button>
+      </div>
+    `;
+    const resetBtn = document.getElementById('btn-reset-browser-filters');
+    if (resetBtn) {
+      resetBtn.addEventListener('click', resetBrowserFilters);
+    }
+    if (elements.browserCountIndicator) {
+      elements.browserCountIndicator.textContent = 'Showing 0 of 0 matching words';
+    }
+    if (elements.btnLoadMore) {
+      elements.btnLoadMore.style.display = 'none';
+    }
+    return;
   }
 
   const start = browserRenderedCount;
@@ -699,8 +873,12 @@ function renderBrowserList(reset = false) {
 
     const progress = state.progress[word.id];
     let boxBadgeHtml = '<span class="box-badge new">New</span>';
-    if (progress) {
+    let srsDetailText = 'Not yet studied';
+    if (Array.isArray(progress)) {
       const box = progress[0];
+      const reps = progress[2] || 0;
+      const lapses = progress[3] || 0;
+      srsDetailText = `Box ${box} • ${reps} reps • ${lapses} lapses`;
       if (box === 5) {
         boxBadgeHtml = '<span class="box-badge mastered">Box 5 (Mastered)</span>';
       } else {
@@ -708,35 +886,81 @@ function renderBrowserList(reset = false) {
       }
     }
 
-    const articleHtml = word.article ? `<span class="word-row-article ${word.article}">${word.article}</span>` : '';
-    const pluralHtml = word.plural ? `<span class="word-row-plural">pl. ${word.plural}</span>` : '';
+    const safeArticle = escapeHtml(word.article);
+    const safeDe = escapeHtml(word.de);
+    const safePlural = escapeHtml(word.plural);
+    const safeEn = escapeHtml(word.en);
+    const safePos = escapeHtml(word.pos);
+    const safeExDe = escapeHtml(word.exDe);
+    const safeExEn = escapeHtml(word.exEn);
 
-    row.innerHTML = `
-      <div class="word-row-left">
-        <span class="word-row-rank">#${word.id}</span>
-        <div class="word-row-content">
-          <div class="word-row-head">
-            ${articleHtml}
-            <span class="word-row-term">${word.de}</span>
-            ${pluralHtml}
+    const articleHtml = word.article ? `<span class="word-row-article ${safeArticle}">${safeArticle}</span>` : '';
+    const pluralHtml = word.plural ? `<span class="word-row-plural">pl. ${safePlural}</span>` : '';
+    const validGenders = new Set(['der', 'die', 'das']);
+    const genderClass = validGenders.has(word.article) ? word.article : 'other';
+
+    const detailsHtml = `
+      <div class="word-row-details">
+        ${word.exDe ? `
+          <div class="word-row-example">
+            <div class="example-de-row">
+              <span class="example-de">${safeExDe}</span>
+              <button type="button" class="example-speaker-btn row-example-audio-btn" title="Listen to example sentence" aria-label="Listen to example sentence">
+                <svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z"/></svg>
+              </button>
+            </div>
+            <span class="example-en">${safeExEn}</span>
           </div>
-          <span class="word-row-en">${word.en}</span>
+        ` : ''}
+        <div class="word-row-meta">
+          <span class="pos-badge gender-${genderClass}">${safePos}</span>
+          <span class="word-row-srs-meta">${srsDetailText}</span>
         </div>
       </div>
-      <div class="word-row-right">
-        ${boxBadgeHtml}
-        <button class="audio-btn-row" data-id="${word.id}" title="Pronounce ${word.de}">
-          <svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z"/></svg>
-        </button>
-      </div>
     `;
+
+    row.innerHTML = `
+      <div class="word-row-main">
+        <div class="word-row-left">
+          <span class="word-row-rank">#${word.id}</span>
+          <div class="word-row-content">
+            <div class="word-row-head">
+              ${articleHtml}
+              <span class="word-row-term">${safeDe}</span>
+              ${pluralHtml}
+            </div>
+            <span class="word-row-en">${safeEn}</span>
+          </div>
+        </div>
+        <div class="word-row-right">
+          ${boxBadgeHtml}
+          <button type="button" class="audio-btn-row" data-id="${word.id}" title="Pronounce ${safeDe}" aria-label="Pronounce ${safeDe}">
+            <svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z"/></svg>
+          </button>
+        </div>
+      </div>
+      ${detailsHtml}
+    `;
+
+    // Toggle expanded details on row click
+    row.addEventListener('click', () => {
+      row.classList.toggle('expanded');
+    });
 
     // Audio click handler
     const audioBtn = row.querySelector('.audio-btn-row');
     audioBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      speakWord(word);
+      triggerAudio(speakWord, word, audioBtn);
     });
+
+    const exAudioBtn = row.querySelector('.row-example-audio-btn');
+    if (exAudioBtn) {
+      exAudioBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        triggerAudio(speakSentence, word.exDe, exAudioBtn);
+      });
+    }
 
     fragment.appendChild(row);
   });
@@ -757,7 +981,7 @@ function renderBrowserList(reset = false) {
 
 // Setup Sentinel Intersection Observer for infinite scrolling
 function setupBrowserObserver() {
-  if (!elements.browserSentinel) return;
+  if (!elements.browserSentinel || typeof IntersectionObserver === 'undefined') return;
 
   if (browserSentinelObserver) {
     browserSentinelObserver.disconnect();
@@ -789,11 +1013,7 @@ function renderSettings() {
   if (elements.valDailyGoal) elements.valDailyGoal.textContent = dailyStreakGoal;
 
   elements.directionBtns.forEach((btn) => {
-    if (btn.dataset.direction === direction) {
-      btn.classList.add('active');
-    } else {
-      btn.classList.remove('active');
-    }
+    btn.classList.toggle('active', btn.dataset.direction === direction);
   });
 
   if (elements.toggleAutoAudio) elements.toggleAutoAudio.checked = autoAudio;
@@ -829,6 +1049,13 @@ function setupEventListeners() {
   // Study View Card & Buttons
   if (elements.flashcardScene) {
     elements.flashcardScene.addEventListener('click', flipCard);
+    elements.flashcardScene.addEventListener('keydown', (e) => {
+      if (e.target !== elements.flashcardScene) return;
+      if (e.code === 'Space' || e.key === 'Enter') {
+        e.preventDefault();
+        flipCard();
+      }
+    });
   }
 
   if (elements.btnExitSession) {
@@ -866,20 +1093,28 @@ function setupEventListeners() {
 
   // Keyboard Shortcuts
   window.addEventListener('keydown', (e) => {
-    // Only handle if in study view and no modal is active
-    const isModalActive = elements.modalComplete.classList.contains('active') ||
-                          elements.modalReset.classList.contains('active');
-    if (isModalActive) {
+    const isCompleteModal = elements.modalComplete.classList.contains('active');
+    const isResetModal = elements.modalReset.classList.contains('active');
+    if (isCompleteModal || isResetModal) {
       if (e.key === 'Escape') {
-        elements.modalComplete.classList.remove('active');
         elements.modalReset.classList.remove('active');
+        if (isCompleteModal) {
+          elements.modalComplete.classList.remove('active');
+          navigateTo('#dashboard');
+        }
       }
       return;
     }
 
     if (currentRoute !== '#study') return;
 
+    const isInteractiveTarget = e.target &&
+      typeof e.target.closest === 'function' &&
+      e.target !== elements.flashcardScene &&
+      Boolean(e.target.closest('button, a, input, select, textarea'));
+
     if (e.code === 'Space' || e.key === 'Enter') {
+      if (isInteractiveTarget) return;
       e.preventDefault();
       if (!isCardFlipped) {
         flipCard();
@@ -900,7 +1135,10 @@ function setupEventListeners() {
       e.preventDefault();
       const currentItem = sessionQueue[currentCardIndex];
       if (currentItem) {
-        speakWord(currentItem.word);
+        const activeBtn = isCardFlipped
+          ? document.getElementById('btn-back-audio')
+          : document.getElementById('btn-front-audio');
+        triggerAudio(speakWord, currentItem.word, activeBtn);
       }
     } else if (e.key === 'Escape') {
       e.preventDefault();
@@ -912,6 +1150,7 @@ function setupEventListeners() {
   // Browser Search & Filters
   if (elements.browserSearchInput) {
     elements.browserSearchInput.addEventListener('input', () => {
+      updateClearSearchVisibility();
       clearTimeout(searchDebounceTimer);
       searchDebounceTimer = setTimeout(filterWords, 150);
     });
@@ -921,6 +1160,7 @@ function setupEventListeners() {
     elements.btnClearSearch.addEventListener('click', () => {
       elements.browserSearchInput.value = '';
       filterWords();
+      elements.browserSearchInput.focus();
     });
   }
 
@@ -996,9 +1236,11 @@ function setupEventListeners() {
       reader.onload = (event) => {
         const result = importBackup(event.target.result);
         if (result.success) {
+          applyTheme(getState().settings.theme || 'dark');
           showToast('Progress and settings imported successfully!', 'success');
           renderDashboard();
           renderSettings();
+          filterWords();
         } else {
           showToast(`Import failed: ${result.error}`, 'error', 4000);
         }
@@ -1021,12 +1263,23 @@ function setupEventListeners() {
     });
   }
 
+  if (elements.modalReset) {
+    elements.modalReset.addEventListener('click', (e) => {
+      if (e.target === elements.modalReset) {
+        elements.modalReset.classList.remove('active');
+      }
+    });
+  }
+
   if (elements.btnConfirmReset) {
     elements.btnConfirmReset.addEventListener('click', () => {
       resetAllProgress();
+      sessionQueue = [];
+      currentCardIndex = 0;
       elements.modalReset.classList.remove('active');
       showToast('All learning progress has been reset.', 'info');
       renderDashboard();
+      filterWords();
     });
   }
 
@@ -1045,12 +1298,38 @@ function setupEventListeners() {
     });
   }
 
+  if (elements.modalComplete) {
+    elements.modalComplete.addEventListener('click', (e) => {
+      if (e.target === elements.modalComplete) {
+        elements.modalComplete.classList.remove('active');
+        navigateTo('#dashboard');
+      }
+    });
+  }
+
   // Streak Achieved Event
   window.addEventListener('german5k:streak-achieved', (e) => {
     const streak = e.detail?.currentStreak || 1;
     showToast(`🔥 Streak Extended! ${streak} Day Streak Achieved!`, 'streak', 4000);
-    renderDashboard();
+    if (currentRoute === '#dashboard') {
+      renderDashboard();
+    }
   });
+}
+
+function registerServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  const doRegister = () => {
+    navigator.serviceWorker.register('./sw.js').then(
+      (reg) => console.log('German5K ServiceWorker registered:', reg.scope),
+      (err) => console.warn('German5K ServiceWorker registration failed:', err)
+    );
+  };
+  if (document.readyState === 'complete') {
+    doRegister();
+  } else {
+    window.addEventListener('load', doRegister);
+  }
 }
 
 // --- App Initialization ---
@@ -1061,22 +1340,13 @@ async function initApp() {
   const state = initStorage();
   applyTheme(state.settings.theme || 'dark');
 
-  // Register Service Worker for offline PWA
-  if ('serviceWorker' in navigator) {
-    window.addEventListener('load', () => {
-      navigator.serviceWorker.register('./sw.js').then(
-        (reg) => console.log('German5K ServiceWorker registered:', reg.scope),
-        (err) => console.warn('German5K ServiceWorker registration failed:', err)
-      );
-    });
-  }
+  registerServiceWorker();
 
   // Fetch words dataset once
   try {
     const res = await fetch('./data/words.json');
     if (!res.ok) throw new Error(`HTTP error ${res.status}`);
     wordsList = await res.json();
-    wordsMap = new Map(wordsList.map(w => [w.id, w]));
     filteredWords = [...wordsList];
   } catch (err) {
     console.error('Failed to load words.json:', err);
